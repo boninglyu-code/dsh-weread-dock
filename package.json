@@ -1,0 +1,57 @@
+{
+  "name": "dsh-weread-dock",
+  "version": "0.2.3",
+  "type": "module",
+  "description": "Dock a WeChat Reading side panel next to DeepSeek Harness and read your shelf, reading stats and highlights without leaving the window.",
+  "license": "MIT",
+  "author": "bonin",
+  "homepage": "https://github.com/boninglyu-code/dsh-weread-dock#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/boninglyu-code/dsh-weread-dock.git"
+  },
+  "bugs": {
+    "url": "https://github.com/boninglyu-code/dsh-weread-dock/issues"
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "weread",
+    "wechat-reading",
+    "reading-stats",
+    "sidebar"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "runtime",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

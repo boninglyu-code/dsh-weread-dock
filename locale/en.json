@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "WeChat Reading dock",
+    "description": "Adds a WeChat Reading capsule to the right edge of the window. Clicking it shows or hides a real Microsoft Edge panel docked to the right side, so the weread.qq.com shelf stays usable next to the conversation; right-click (or Alt+click) opens a card with reading stats, curated next reads and the capsule colour. Stats, highlights and the AI reading analysis are built from files on this machine only. Windows with Microsoft Edge is required, and the first click starts a small local sidecar on 127.0.0.1:19222 that the plugin stops using when you turn the capsule off. Turning the plugin off removes the capsule and the sidecar but keeps your shelf login and reading data.",
+    "detail": "docs/DETAIL.md"
+  }
+}

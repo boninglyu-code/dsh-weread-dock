@@ -1,0 +1,32 @@
+# 本地数据与运行时产物（不要提交）
+library/
+*.log
+*.pid
+dock-state.json
+
+# 浏览器 profile（如果你把 -ProfileDir 指向仓库内部）
+profile/
+Default/
+"Local State"
+GrApps/
+Edge/
+Blob_storage/
+Cache/
+Code Cache/
+GPUCache/
+Service Worker/
+
+# 打包产物
+*.zip
+*.7z
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+~$*
+
+# 市场调研草稿与截图
+.market/
+.shots/

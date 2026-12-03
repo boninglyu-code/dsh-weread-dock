@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-weread-dock
+      name: dsh-weread-dock
+      config:
+        autoStart: true
