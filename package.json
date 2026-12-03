@@ -1,6 +1,6 @@
 {
   "name": "dsh-weread-dock",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "type": "module",
   "description": "Dock a WeChat Reading side panel next to DeepSeek Harness and read your shelf, reading stats and highlights without leaving the window.",
   "license": "MIT",

@@ -116,7 +116,7 @@
     'border-radius:14px;background:#fff;color:#1c1c1c;box-shadow:0 18px 60px rgba(0,0,0,.28),0 0 0 1px rgba(0,0,0,.06);',
     'font:13px/1.55 "Segoe UI",-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;overflow:hidden;}',
     '#' + ID + '-panel.show{display:flex;}',
-    '#' + ID + '-panel::backdrop{background:transparent;}',
+    '#' + ID + '-panel:popover-open{display:flex;}',
     '#' + ID + '-panel .wr-hbtn{all:unset;cursor:pointer;font-size:12px;padding:3px 8px;border-radius:8px;margin-right:6px;'
       + 'color:#4a4a4a;background:rgba(0,0,0,.06);}',
     '#' + ID + '-panel .wr-hbtn:hover{background:rgba(0,0,0,.12);}',
@@ -273,6 +273,12 @@
       .then(function (j) {
         state.err = (j && j.error) || '';
         setOn(!!j.visible);
+        // 阅读窗口贴着右边时，把面板整体让到窗口左边，避免互相遮挡
+        var docked = !!(j && j.visible);
+        if (docked) document.documentElement.setAttribute('data-wr-docked', '1');
+        else document.documentElement.removeAttribute('data-wr-docked');
+        var pv = document.getElementById(ID + '-panel');
+        if (pv && state.opened) placePanel(pv);
       })
       .catch(function () { setOn(false); })
       .then(function () { clearTimeout(t); });
@@ -478,6 +484,9 @@
       p.style.setProperty('z-index', '2147483000', 'important');
     } catch (e) {}
     var vh = window.innerHeight || 800;
+    var docked = document.documentElement.getAttribute('data-wr-docked') === '1';
+    var off = docked ? 502 : 0;
+    try { p.style.setProperty('right', (52 + off) + 'px', 'important'); } catch (e) {}
     var h = p.offsetHeight || 0;
     var top = h ? Math.max(12, Math.round((vh - h) / 2)) : Math.round(vh * 0.12);
     p.style.top = top + 'px';
@@ -485,8 +494,9 @@
 
   function buildPanel() {    if (document.getElementById(ID + '-panel')) return;
     // 用 <dialog> + showModal：渲染在 top layer，宿主滚动/祖先 transform 都影响不到它。
-    var p = document.createElement('dialog');
+    var p = document.createElement('div');
     p.id = ID + '-panel';
+    p.setAttribute('popover', 'manual');
     var dark = false;
     try { dark = !!(document.body && document.body.hasAttribute('data-ds-dark-theme')); } catch (e) {}
     p.innerHTML = '<style>' + CSS + '</style>' + [
@@ -507,7 +517,7 @@
     // 位置不用 transform（宿主给 html 加 transform 会把 fixed 的包含块变成 html），
     // 改成按窗口高度算出 top 像素值，窗口大小变化时重新摆。
     p.style.cssText = [
-      'position:fixed', 'right:52px', 'left:auto', 'bottom:auto', 'margin:0', 'padding:0', 'border:0',
+      'position:fixed', 'inset:auto', 'margin:0', 'padding:0', 'border:0;',
       'width:372px', 'max-height:78vh', 'z-index:2147483000',
       'display:none', 'flex-direction:column', 'overflow:hidden',
       'border-radius:18px', 'box-shadow:0 18px 60px rgba(0,0,0,.28)',
@@ -524,6 +534,12 @@
         if (el) placePanel(el);
       });
     }
+
+    // 只要还在面板里动鼠标/打字/滚动，就一直续时；停手 2 秒才收起
+    ['mousemove', 'mousedown', 'wheel', 'keydown', 'input'].forEach(function (evt) {
+      p.addEventListener(evt, function () { if (state.opened) armAutoCollapse(2000); }, true);
+    });
+    p.addEventListener('mouseleave', function () { armAutoCollapse(1400); });
 
     p.addEventListener('click', function (ev) {
       var t = ev.target;
@@ -595,7 +611,8 @@
     var p = document.getElementById(ID + '-panel');
     p.classList.add('show');
     p.style.setProperty('display', 'flex', 'important');
-    try { if (!p.open) p.showModal(); } catch (e) { p.setAttribute('open', ''); }
+    try { if (p.showPopover && !p.matches(':popover-open')) p.showPopover(); } catch (e) {}
+    armAutoCollapse(2000);
     var b = document.getElementById(ID);
     if (b) { b.classList.add('open'); b.classList.remove('idle'); }
     if (typeof window.__wrRevealCapsule === 'function') window.__wrRevealCapsule();
@@ -605,12 +622,18 @@
     if (!state.insights) loadInsights();
   }
 
+  var collapseTimer = null;
+  function armAutoCollapse(ms) {
+    clearTimeout(collapseTimer);
+    collapseTimer = setTimeout(function () { if (state.opened) closePanel(); }, ms || 2000);
+  }
+
   function closePanel() {
     var p = document.getElementById(ID + '-panel');
     if (p) {
       p.classList.remove('show');
       p.style.setProperty('display', 'none', 'important');
-      try { if (p.open) p.close(); } catch (e) { p.removeAttribute('open'); }
+      try { if (p.hidePopover && p.matches(':popover-open')) p.hidePopover(); } catch (e) {}
     }
     var b = document.getElementById(ID);
     if (b) b.classList.remove('open');
