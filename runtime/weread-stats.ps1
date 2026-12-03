@@ -87,8 +87,20 @@ $cats = @($catAgg.GetEnumerator() | Sort-Object { $_.Value.count } -Descending |
     }
 })
 
+$syncedAt = ''
+try { if ($raw.syncedAt) { $syncedAt = [string]$raw.syncedAt } } catch { }
+$ageMinutes = -1
+try {
+    if ($syncedAt) {
+        $ageMinutes = [int]((Get-Date) - ([DateTimeOffset]::Parse($syncedAt).LocalDateTime)).TotalMinutes
+    }
+} catch { }
+
 $out = [ordered]@{
     generatedAt   = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    # generatedAt 是“这次重算的时间”，sourceSyncedAt 才是“数据是什么时候抓的”
+    sourceSyncedAt = $syncedAt
+    dataAgeMinutes = $ageMinutes
     totals = [ordered]@{
         books        = @($raw.books).Count
         started      = $started

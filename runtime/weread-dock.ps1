@@ -91,6 +91,10 @@ if (-not ('WDock' -as [type])) {
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
 [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 '@
 }
@@ -231,15 +235,33 @@ function Get-PanelPids {
     return $out
 }
 
-function Get-PanelWindow {
-    foreach ($procId in @(Get-PanelPids)) {
+function Get-PanelWindow([switch]$IncludeHidden) {
+    $pids = @(Get-PanelPids)
+    if ($pids.Count -eq 0) { return [IntPtr]::Zero }
+    $script:wrPids = $pids
+    $script:wrHits = New-Object System.Collections.ArrayList
+    $cb = [WDock+EnumWindowsProc]{
+        param([IntPtr]$h, [IntPtr]$l)
         try {
-            $proc = Get-Process -Id $procId -ErrorAction Stop
-            $h = $proc.MainWindowHandle
-            if ($h -ne [IntPtr]::Zero -and [WDock]::IsWindowVisible($h)) { return $h }
+            $owner = 0
+            [void][WDock]::GetWindowThreadProcessId($h, [ref]$owner)
+            if ($script:wrPids -notcontains $owner) { return $true }
+            $r = New-Object WDock+RECT
+            if (-not [WDock]::GetWindowRect($h, [ref]$r)) { return $true }
+            $w = $r.Right - $r.Left
+            $hh = $r.Bottom - $r.Top
+            # 只看像“应用窗口”的那种：足够大，排除 0×0 的隐形窗口
+            if ($w -lt 300 -or $hh -lt 300) { return $true }
+            if (-not $IncludeHidden -and -not [WDock]::IsWindowVisible($h)) { return $true }
+            [void]$script:wrHits.Add([pscustomobject]@{ hwnd = $h; area = ($w * $hh); visible = [WDock]::IsWindowVisible($h) })
         } catch { }
+        return $true
     }
-    return [IntPtr]::Zero
+    [void][WDock]::EnumWindows($cb, [IntPtr]::Zero)
+    if ($script:wrHits.Count -eq 0) { return [IntPtr]::Zero }
+    # 优先可见的、面积最大的那个
+    $best = $script:wrHits | Sort-Object -Property @{ Expression = 'visible'; Descending = $true }, @{ Expression = 'area'; Descending = $true } | Select-Object -First 1
+    return [IntPtr]$best.hwnd
 }
 
 function Set-Docked([IntPtr]$hwnd) {
@@ -266,11 +288,15 @@ function Start-Panel {
         Write-Log 'edge missing'
         return $false
     }
-    $hwnd = Get-PanelWindow
+    $hwnd = Get-PanelWindow -IncludeHidden
     if ($hwnd -ne [IntPtr]::Zero) {
-        [void][WDock]::ShowWindow($hwnd, $SW_SHOW)
+        if ([WDock]::IsIconic($hwnd)) { [void][WDock]::ShowWindow($hwnd, $SW_RESTORE) }
+        else { [void][WDock]::ShowWindow($hwnd, $SW_SHOW) }
         [void](Set-Docked $hwnd)
         Save-State $true
+        Write-Log 'panel reused'
+        Start-LoginCheck
+        # 注入交给后台巡检，控制接口不等它
         return $true
     }
     $wa = New-Object WDock+RECT
@@ -299,7 +325,7 @@ function Start-Panel {
             Save-State $true
             Write-Log 'panel docked'
             Start-LoginCheck
-            [void](Install-ReaderButton)
+            # 注入交给后台巡检，控制接口不等它
             return $true
         }
     }
@@ -321,7 +347,7 @@ function Watch-ReaderBar {
     $deadline = (Get-Date).AddHours(6)
     while ((Get-Date) -lt $deadline) {
         try {
-            [void](Install-ReaderButton)
+            # 注入交给后台巡检，控制接口不等它
         } catch { }
         Start-Sleep -Seconds 6
     }
@@ -357,117 +383,238 @@ function Install-ReaderButton {
         $targets = Get-WereadTargets
         if (-not $targets -or $targets.Count -eq 0) { return $false }
         $src = @'
-(function () {
-  if (window.__wrBar3) { return 'already'; }
-  window.__wrBar3 = true;
-
-  var CSS = [
-    '#wr-bar{position:fixed;right:10px;bottom:118px;z-index:2147483647;display:flex;flex-direction:column;gap:8px;' +
-      'margin:0;padding:0;border:0;background:transparent;inset:auto 10px 118px auto;width:54px;height:auto;}',
-    '#wr-bar:popover-open{display:flex;}',
-    '#wr-bar button{all:unset;box-sizing:border-box;width:54px;height:34px;display:flex;align-items:center;justify-content:center;' +
-      'border-radius:13px;color:#fff;background:rgba(47,107,240,.92);border:1px solid rgba(255,255,255,.3);' +
-      'box-shadow:0 6px 18px rgba(0,0,0,.25);font:12.5px/1 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei";' +
-      'cursor:pointer;opacity:.9;transition:opacity .15s ease;}',
-    '#wr-bar button:hover{opacity:1;}',
-    '#wr-cat{position:fixed;inset:auto 10px 170px auto;width:296px;max-height:64vh;overflow:auto;padding:6px;margin:0;border:0;' +
-      'border-radius:16px;background:#fff;color:#1f2329;box-shadow:0 18px 48px rgba(0,0,0,.28);' +
-      'font:13px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei";z-index:2147483648;}',
-    '#wr-cat:popover-open{display:block;}',
-    '#wr-cat h4{margin:8px 10px 6px;font-size:12px;color:#8a8f99;font-weight:600;}',
-    '#wr-cat button{all:unset;box-sizing:border-box;display:block;width:100%;padding:7px 10px;border-radius:10px;' +
-      'cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-    '#wr-cat button:hover{background:#f2f5fb;}',
-    '@media (prefers-color-scheme: dark){#wr-cat{background:#2a2a2c;color:#e8e8ea;} #wr-cat button:hover{background:#36363a;}}'
-  ].join('');
-
-  function ensureStyle() {
-    if (document.getElementById('wr-bar-style')) { return; }
-    var st = document.createElement('style');
-    st.id = 'wr-bar-style';
-    st.textContent = CSS;
-    (document.head || document.documentElement).appendChild(st);
-  }
-
-  function chapterButtons() {
-    var items = document.querySelectorAll('.readerCatalog_list_item_inner');
-    var frag = document.createDocumentFragment();
-    var h = document.createElement('h4');
-    h.textContent = '目录 · 共 ' + items.length + ' 章';
-    frag.appendChild(h);
-    for (var i = 0; i < items.length; i++) {
-      (function (idx) {
-        var b = document.createElement('button');
-        b.textContent = (items[idx].textContent || '').trim() || ('第 ' + (idx + 1) + ' 章');
-        b.addEventListener('click', function (ev) {
-          ev.stopPropagation();
-          var live = document.querySelectorAll('.readerCatalog_list_item_inner')[idx];
-          if (live) { live.click(); }
-          hideCat();
-        });
-        frag.appendChild(b);
-      })(i);
-    }
-    return frag;
-  }
-
-  function hideCat() {
-    var c = document.getElementById('wr-cat');
-    if (c) { try { c.hidePopover(); } catch (e) { c.removeAttribute('open'); } }
-  }
-
-  function toggleCat() {
-    var c = document.getElementById('wr-cat');
-    if (!c) { return; }
-    if (c.matches(':popover-open')) { hideCat(); return; }
-    c.innerHTML = '';
-    c.appendChild(chapterButtons());
-    try { c.showPopover(); } catch (e) { c.setAttribute('open', ''); }
-  }
-
-  function build() {
-    ensureStyle();
-    var old = document.getElementById('wr-quickbar');
-    if (old) { old.remove(); }
-    if (document.getElementById('wr-bar')) { return; }
-
-    var bar = document.createElement('div');
-    bar.id = 'wr-bar';
-    bar.setAttribute('popover', 'manual');
-
-    var b1 = document.createElement('button');
-    b1.textContent = '书架';
-    b1.title = '回到书架';
-    b1.addEventListener('click', function (e) {
-      e.stopPropagation();
-      location.href = 'https://weread.qq.com/web/shelf';
-    });
-
-    var b2 = document.createElement('button');
-    b2.textContent = '目录';
-    b2.title = '选择章节';
-    b2.addEventListener('click', function (e) { e.stopPropagation(); toggleCat(); });
-
-    bar.appendChild(b1);
-    bar.appendChild(b2);
-
-    var cat = document.createElement('div');
-    cat.id = 'wr-cat';
-    cat.setAttribute('popover', 'manual');
-
-    document.body.appendChild(bar);
-    document.body.appendChild(cat);
-    try { bar.showPopover(); } catch (e) { }
-  }
-
-  build();
-  setInterval(function () {
-    try { build(); } catch (e) { }
-  }, 2000);
-
-  return 'installed';
-})();
-
+        (function () {
+          if (window.__wrBar4) { return 'already'; }
+          window.__wrBar4 = true;
+          // 老版本的半成品工具条：先拆掉再按新版重建（否则改版后永远停在旧 DOM）
+          try {
+            var _ob = document.getElementById('wr-bar');
+            if (_ob && !_ob.querySelector('[data-a="cat"]')) {
+              ['wr-bar', 'wr-scrim', 'wr-cat', 'wr-toast'].forEach(function (id) {
+                var n = document.getElementById(id);
+                if (n && n.parentNode) { n.parentNode.removeChild(n); }
+              });
+              window.__wrBar4 = false;
+            }
+          } catch (e) { }
+undefinedundefinedwindow.__wrBar4 = true;
+        
+          function isDark() {
+            try {
+              var bg = getComputedStyle(document.body).backgroundColor || '';
+              var m = bg.match(/\d+/g);
+              if (!m || m.length < 3) { return false; }
+              var lum = 0.299 * (+m[0]) + 0.587 * (+m[1]) + 0.114 * (+m[2]);
+              return lum < 110;
+            } catch (e) { return false; }
+          }
+        
+          function css() {
+            var dark = isDark();
+            var bg = dark ? '#1c1c1d' : '#ffffff';
+            var fg = dark ? '#eef0f4' : '#1f2329';
+            var sub = dark ? '#9aa0aa' : '#8a8f99';
+            var hover = dark ? '#2b2b2e' : '#f2f5fb';
+            var line = dark ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)';
+            return [
+              '#wr-bar{position:fixed;right:10px;bottom:120px;z-index:2147483647;display:flex;flex-direction:column;gap:8px;margin:0;padding:0;}',
+              '#wr-bar button{all:unset;box-sizing:border-box;width:56px;height:44px;display:flex;align-items:center;justify-content:center;',
+              'border-radius:14px;color:#fff;background:rgba(47,107,240,.92);border:1px solid rgba(255,255,255,.28);',
+              'box-shadow:0 6px 18px rgba(0,0,0,.22);font:14px/1 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei";',
+              'cursor:pointer;opacity:.88;transition:opacity .15s ease,transform .15s ease;}',
+              '#wr-bar button:hover{opacity:1;}',
+              '#wr-bar button:focus-visible{outline:2px solid #fff;outline-offset:2px;}',
+              '#wr-scrim{position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.34);display:none;}',
+              '#wr-cat{position:fixed;left:0;right:0;bottom:0;z-index:2147483647;max-height:76vh;display:none;flex-direction:column;',
+              'background:' + bg + ';color:' + fg + ';border-radius:18px 18px 0 0;box-shadow:0 -14px 40px rgba(0,0,0,.32);',
+              'font:15px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei";overflow:hidden;}',
+              '#wr-cat.wr-on{display:flex;}',
+              '#wr-cat .h{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid ' + line + ';}',
+              '#wr-cat .h b{font-size:16px;font-weight:600;}',
+              '#wr-cat .h span{color:' + sub + ';font-size:13px;}',
+              '#wr-cat .h .x{margin-left:auto;width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;',
+              'cursor:pointer;color:' + sub + ';font-size:18px;}',
+              '#wr-cat .h .x:hover{background:' + hover + ';}',
+              '#wr-cat .s{padding:10px 16px;}',
+              '#wr-cat .s input{all:unset;box-sizing:border-box;width:100%;padding:9px 12px;border-radius:10px;',
+              'background:' + hover + ';color:' + fg + ';font-size:14px;}',
+              '#wr-cat .list{overflow:auto;padding:4px 8px 14px;}',
+              '#wr-cat .list button{all:unset;box-sizing:border-box;display:block;width:100%;padding:11px 12px;border-radius:10px;',
+              'font-size:15px;line-height:1.4;color:' + fg + ';cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+              '#wr-cat .list button:hover{background:' + hover + ';}',
+              '#wr-cat .list button.cur{background:' + hover + ';font-weight:600;box-shadow:inset 3px 0 0 #2f6bf0;}',
+              '#wr-toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);z-index:2147483647;padding:9px 16px;border-radius:12px;',
+              'background:rgba(20,22,26,.92);color:#fff;font:14px/1.3 -apple-system,"Segoe UI","PingFang SC";display:none;}'
+            ].join('');
+          }
+        
+          function ensureStyle() {
+            var st = document.getElementById('wr-bar-style');
+            if (!st) {
+              st = document.createElement('style');
+              st.id = 'wr-bar-style';
+              (document.head || document.documentElement).appendChild(st);
+            }
+            st.textContent = css();
+          }
+        
+          function toast(msg) {
+            var t = document.getElementById('wr-toast');
+            if (!t) { return; }
+            t.textContent = msg;
+            t.style.display = 'block';
+            clearTimeout(t.__tm);
+            t.__tm = setTimeout(function () { t.style.display = 'none'; }, 2200);
+          }
+        
+          function chapters() {
+            return Array.prototype.slice.call(document.querySelectorAll('.readerCatalog_list_item_inner'));
+          }
+        
+          function currentIndex(list) {
+            for (var i = 0; i < list.length; i++) {
+              var cls = list[i].className || '';
+              if (cls.indexOf('active') >= 0 || cls.indexOf('current') >= 0) { return i; }
+            }
+            return -1;
+          }
+        
+          function buildList(box, keyword, cur) {
+            var list = chapters();
+            var kw = (keyword || '').trim();
+            box.innerHTML = '';
+            var shown = 0;
+            for (var i = 0; i < list.length; i++) {
+              var title = (list[i].textContent || '').trim();
+              if (!title) { continue; }
+              if (kw && title.indexOf(kw) < 0) { continue; }
+              shown++;
+              var b = document.createElement('button');
+              b.type = 'button';
+              b.textContent = (i + 1) + '. ' + title;
+              if (i === cur) { b.className = 'cur'; }
+              b.setAttribute('data-idx', String(i));
+              box.appendChild(b);
+            }
+            if (!shown) {
+              var e = document.createElement('div');
+              e.style.cssText = 'padding:14px;color:#8a8f99;font-size:14px';
+              e.textContent = kw ? '没有匹配的章节' : '没读到目录，稍后再试';
+              box.appendChild(e);
+            }
+            return shown;
+          }
+        
+          function openCatalog() {
+            var cat = document.getElementById('wr-cat');
+            var scrim = document.getElementById('wr-scrim');
+            if (!cat) { return; }
+            var list = chapters();
+            var cur = currentIndex(list);
+            var box = cat.querySelector('.list');
+            var input = cat.querySelector('input');
+            input.value = '';
+            var shown = buildList(box, '', cur);
+            cat.querySelector('.cnt').textContent = (cur >= 0 ? (cur + 1) + '/' + list.length + ' 章' : list.length + ' 章');
+            cat.classList.add('wr-on');
+            scrim.style.display = 'block';
+            if (cur >= 0) {
+              var curBtn = box.querySelector('button.cur');
+              if (curBtn) { setTimeout(function () { curBtn.scrollIntoView({ block: 'center' }); }, 30); }
+            }
+            setTimeout(function () { try { input.focus(); } catch (e) { } }, 60);
+            cat.__shown = shown;
+          }
+        
+          function closeCatalog() {
+            var cat = document.getElementById('wr-cat');
+            var scrim = document.getElementById('wr-scrim');
+            if (cat) { cat.classList.remove('wr-on'); }
+            if (scrim) { scrim.style.display = 'none'; }
+          }
+        
+          function gotoChapter(idx) {
+            var list = chapters();
+            var el = list[idx];
+            if (!el) { toast('这一章好像被网站换掉了'); return; }
+            var live = el;
+            if (live.scrollIntoView) { try { live.scrollIntoView({ block: 'center' }); } catch (e) { } }
+            live.click();
+            closeCatalog();
+          }
+        
+          function shelf() {
+            var b = document.querySelector('[data-wr-shelf-btn]');
+            if (b) { b.click(); return; }
+            location.href = 'https://weread.qq.com/web/shelf';
+          }
+        
+          function ensure() {
+            if (!document.body) { return; }
+            ensureStyle();
+            // 老版本只注入了一个「书架」按钮，这里就地升级成新版
+            var oldBar = document.getElementById('wr-bar');
+            if (oldBar && !oldBar.querySelector('[data-a="cat"]')) {
+              ['wr-bar', 'wr-scrim', 'wr-cat', 'wr-toast'].forEach(function (id) {
+                var n = document.getElementById(id);
+                if (n && n.parentNode) { n.parentNode.removeChild(n); }
+              });
+            }
+            if (!document.getElementById('wr-bar')) {
+              var bar = document.createElement('div');
+              bar.id = 'wr-bar';
+              bar.innerHTML = '<button type="button" data-a="shelf" title="回到书架">书架</button>' +
+                '<button type="button" data-a="cat" title="目录">目录</button>';
+              document.body.appendChild(bar);
+        
+              var scrim = document.createElement('div');
+              scrim.id = 'wr-scrim';
+              scrim.addEventListener('click', closeCatalog);
+              document.body.appendChild(scrim);
+        
+              var cat = document.createElement('div');
+              cat.id = 'wr-cat';
+              cat.innerHTML = '<div class="h"><b>目录</b><span class="cnt"></span><span class="x" title="关闭">×</span></div>' +
+                '<div class="s"><input type="search" placeholder="搜索章节"></div><div class="list"></div>';
+              document.body.appendChild(cat);
+        
+              var toastEl = document.createElement('div');
+              toastEl.id = 'wr-toast';
+              document.body.appendChild(toastEl);
+        
+              bar.addEventListener('click', function (ev) {
+                var btn = ev.target.closest ? ev.target.closest('button') : null;
+                if (!btn) { return; }
+                var a = btn.getAttribute('data-a');
+                if (a === 'shelf') { shelf(); }
+                else { openCatalog(); }
+              });
+              cat.querySelector('.x').addEventListener('click', closeCatalog);
+              cat.querySelector('input').addEventListener('input', function (ev) {
+                var list = chapters();
+                buildList(cat.querySelector('.list'), ev.target.value, currentIndex(list));
+              });
+              cat.querySelector('.list').addEventListener('click', function (ev) {
+                var btn = ev.target.closest ? ev.target.closest('button') : null;
+                if (!btn) { return; }
+                gotoChapter(parseInt(btn.getAttribute('data-idx'), 10));
+              });
+              document.addEventListener('keydown', function (ev) {
+                if (ev.key === 'Escape') { closeCatalog(); }
+              }, true);
+            } else {
+              // 主题变了要重刷样式
+              ensureStyle();
+            }
+          }
+        
+          ensure();
+          setInterval(function () {
+            try { ensure(); } catch (e) { }
+          }, 2500);
+          setTimeout(function () { try { ensure(); } catch (e) { } }, 900);
+          return 'ok';
+        })()
 '@
         $done = 0
         foreach ($t in $targets) {
@@ -486,7 +633,7 @@ function Install-ReaderButton {
 }
 
 function Hide-Panel {
-    $hwnd = Get-PanelWindow
+    $hwnd = Get-PanelWindow -IncludeHidden
     if ($hwnd -eq [IntPtr]::Zero) { Save-State $false; return $false }
     [void][WDock]::ShowWindow($hwnd, $SW_HIDE)
     Save-State $false
@@ -494,18 +641,19 @@ function Hide-Panel {
 }
 
 function Toggle-Panel {
-    $hwnd = Get-PanelWindow
+    $hwnd = Get-PanelWindow -IncludeHidden
     if ($hwnd -ne [IntPtr]::Zero) {
-        if ([WDock]::IsWindowVisible($hwnd)) {
+        if ([WDock]::IsWindowVisible($hwnd) -and -not [WDock]::IsIconic($hwnd)) {
             [void][WDock]::ShowWindow($hwnd, $SW_HIDE)
             Save-State $false
             return $false
         }
-        [void][WDock]::ShowWindow($hwnd, $SW_SHOW)
+        if ([WDock]::IsIconic($hwnd)) { [void][WDock]::ShowWindow($hwnd, $SW_RESTORE) }
+        else { [void][WDock]::ShowWindow($hwnd, $SW_SHOW) }
         [void](Set-Docked $hwnd)
         Save-State $true
         Start-LoginCheck
-        [void](Install-ReaderButton)
+        # 注入交给后台巡检，控制接口不等它
         return $true
     }
     return (Start-Panel)
@@ -544,7 +692,18 @@ function Test-Port([int]$port) {
 }
 
 function Start-HotkeyServer {
-    if (Test-Port 19223) { return }
+    # 单例靠进程扫描：19223 上没有监听时 Test-Port 永远是 false，会越起越多份监听循环
+    $want = $DataHome
+    try {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop)) {
+            if ($p.ProcessId -eq $PID) { continue }
+            $cmd = [string]$p.CommandLine
+            if (-not $cmd) { continue }
+            if ($cmd.IndexOf('-Hotkey', [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            if ($cmd.IndexOf('weread-dock.ps1', [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            if ($cmd.IndexOf($want, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return }
+        }
+    } catch { }
     $ps = Get-PsExe
     $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$PSCommandPath`"", '-Hotkey', '-DataHome', "`"$DataHome`"", '-ProfileDir', "`"$ProfileDir`"", '-ControlPort', "$ControlPort", '-Width', "$Width")
     Start-Process -FilePath $ps -ArgumentList ($a -join ' ') -WindowStyle Hidden | Out-Null
@@ -584,7 +743,17 @@ function Run-Sync {
         if (-not (Test-Path $sync)) { throw 'missing weread-sync.ps1' }
         Write-Log 'sync: start'
         $out = & (Get-PsExe) -NoProfile -ExecutionPolicy Bypass -File $sync -DataHome $DataHome -Port $DebugPort 2>&1
+        $code = $LASTEXITCODE
         $out | Add-Content -Path $logFile -Encoding UTF8
+        if ($code -ne 0) {
+            # 同步脚本自己保证失败不动旧数据，这里只需要如实报告，不要谎报“同步完成”
+            $reason = switch ($code) {
+                3 { '没抓到书架（可能登录过期了），旧数据没动' }
+                4 { '这次抓取不完整，旧数据没动' }
+                default { "同步脚本退出码 $code" }
+            }
+            throw $reason
+        }
         Write-Log 'sync: fetch done'
         if (Test-Path $stats) {
             & (Get-PsExe) -NoProfile -ExecutionPolicy Bypass -File $stats -DataHome $DataHome 2>&1 | Add-Content -Path $logFile -Encoding UTF8
@@ -812,7 +981,19 @@ function Run-ControlServer {
 # ---- 停止 -------------------------------------------------------------------
 
 function Stop-Sidecar {
-    foreach ($f in @($hotkeyPid, $srvPidFile, $syncPidFile)) {
+    # 先把阅读窗口关掉，否则「完全退出」之后窗口还浮在最上层，用户以为没退出
+    foreach ($procId in @(Get-PanelPids)) {
+        try {
+            $p = Get-Process -Id $procId -ErrorAction Stop
+            $h = $p.MainWindowHandle
+            if ($h -ne [IntPtr]::Zero) {
+                [void][WDock]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+        } catch { }
+    }
+    Start-Sleep -Milliseconds 600
+    $watchPid = Join-Path $DataHome 'watch.pid'
+    foreach ($f in @($hotkeyPid, $srvPidFile, $syncPidFile, $watchPid)) {
         $line = (Get-Content $f -ErrorAction SilentlyContinue | Select-Object -First 1)
         if ($line) {
             try {

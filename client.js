@@ -340,7 +340,7 @@
   function renderHighlights() {
     var d = state.marks;
     if (!d) return '<div class="wr-muted">正在翻你的划线…</div>';
-    if (d.ok === false) return '<div class="wr-muted">还读不到划线。先点「刷新统计」同步一次书架。</div>';
+    if (d.ok === false) return '<div class="wr-muted">还读不到划线。先点「同步书架」抓一次。</div>';
     var items = d.items || [];
     if (!items.length) {
       return '<div class="wr-muted">这本书里还没有划线。</div>' +
@@ -353,7 +353,7 @@
         '<div class="qm">' + esc(it.book || '') + (it.chapter ? ' · ' + esc(it.chapter) : '') + '</div></div>';
     });
     h += '<div class="wr-foot"><button class="wr-btn" data-more>换一组</button>' +
-      '<button class="wr-btn" data-reloadstats>刷新统计</button></div>';
+      '<button class="wr-btn" data-sync>同步书架</button></div>';
     return h;
   }
 
@@ -399,8 +399,7 @@
     h += '</div>';
     h += '<div class="wr-custom"><input type="color" value="' + esc(accent) + '" data-colorinput>' +
       '<span class="wr-muted">自定义任何颜色，立刻生效并记住。</span></div>';
-    h += '<div class="wr-custom"><button class="wr-btn" data-reset>恢复默认蓝</button>' +
-      '<button class="wr-btn" data-reloadstats>刷新统计</button></div>';
+    h += '<div class="wr-custom"><button class="wr-btn" data-reset>恢复默认蓝</button></div>';
     h += '<h4>胶囊位置</h4><div class="wr-muted">直接上下拖动胶囊最省事；也可以点下面这些按钮。</div>';
     h += '<div class="wr-custom"><button class="wr-btn' + (pos.side === 'right' ? ' wr-btn-on' : '') +
       '" data-side="right">贴右边</button><button class="wr-btn' + (pos.side === 'left' ? ' wr-btn-on' : '') +

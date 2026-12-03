@@ -80,6 +80,7 @@ $jsShelf = @'
   const r = await fetch('/web/shelf/sync?synckey=0&teenmode=0&album=1', {credentials:'include'});
   const j = await r.json();
   return JSON.stringify({
+    errCode: j.errCode || 0,
     books: (j.books||[]).map(b => ({bookId:b.bookId, title:b.title, author:b.author, cover:b.cover, category:b.category,
       finishReading:b.finishReading, readUpdateTime:b.readUpdateTime, updateTime:b.updateTime, paid:b.paid, price:b.price})),
     progress: (j.bookProgress||[]).map(p => ({bookId:p.bookId, progress:p.progress, readingTime:p.readingTime, updateTime:p.updateTime, chapterUid:p.chapterUid, chapterIdx:p.chapterIdx}))
@@ -88,6 +89,14 @@ $jsShelf = @'
 '@
 $shelfRaw = Invoke-PageJs -ws $ws -js $jsShelf
 $shelf = $shelfRaw | ConvertFrom-Json
+if ($shelf.errCode -and $shelf.errCode -ne 0) {
+    Write-Log "shelf failed: errCode=$($shelf.errCode) (登录过期或接口拒绝); 保留旧数据不动"
+    exit 3
+}
+if (-not $shelf.books -or $shelf.books.Count -eq 0) {
+    Write-Log 'shelf returned 0 books; 保留旧数据不动'
+    exit 3
+}
 Write-Log "shelf: $($shelf.books.Count) books, $($shelf.progress.Count) progress records"
 
 $progMap = @{}
@@ -99,6 +108,8 @@ $books = @($books | Sort-Object -Property readUpdateTime -Descending)
 Write-Log "fetching highlights for $($books.Count) books"
 
 $allMarks = @{}
+$failedBatches = 0
+$erroredBooks = 0
 $done = 0
 $withMarks = 0
 
@@ -114,6 +125,7 @@ for ($i = 0; $i -lt $books.Count; $i += $BatchSize) {
       const r = await fetch('/web/book/bookmarklist?bookId=' + id + '&syncKey=0', {credentials:'include', referrer:'https://weread.qq.com/web/reader/'});
       if (r.status === 200) {
         const j = await r.json();
+        if (j.errCode) { out.push({id: id, marks: [], err: j.errCode}); continue; }
         const ch = {};
         for (const c of (j.chapters || [])) { ch[c.chapterUid] = c.title; }
         out.push({id: id, marks: (j.updated||[]).map(u => ({
@@ -135,13 +147,37 @@ for ($i = 0; $i -lt $books.Count; $i += $BatchSize) {
         $res = Invoke-PageJs -ws $ws -js $js -timeout 180
         foreach ($item in ($res | ConvertFrom-Json)) {
             $allMarks[[string]$item.id] = @($item.marks)
+            if ($item.err) { $erroredBooks++ }
             if ($item.marks.Count -gt 0) { $withMarks++ }
         }
     } catch {
+        $failedBatches++
         Write-Log "batch $i failed: $_"
     }
     $done += $chunk.Count
     Write-Log "progress $done/$($books.Count) books with marks=$withMarks"
+}
+
+# ---------- 安全守卫：失败就不覆盖旧数据 ----------
+if ($failedBatches -gt 0 -or $erroredBooks -gt 0) {
+    Write-Log "abort: $failedBatches 批失败 / $erroredBooks 本读书划线失败；保留旧 raw.json"
+    exit 4
+}
+$newTotal = 0
+foreach ($k in $allMarks.Keys) { $newTotal += @($allMarks[$k]).Count }
+$oldTotal = 0
+try {
+    if (Test-Path $rawFile) {
+        $oldRaw = [IO.File]::ReadAllText($rawFile, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+        if ($oldRaw.marks) {
+            foreach ($p in $oldRaw.marks.PSObject.Properties) { $oldTotal += @($p.Value).Count }
+        }
+    }
+} catch { }
+Write-Log "marks: new=$newTotal old=$oldTotal"
+if ($oldTotal -gt 100 -and $newTotal -lt [int]($oldTotal * 0.6)) {
+    Write-Log "abort: 划线从 $oldTotal 掉到 $newTotal，疑似接口异常；保留旧 raw.json"
+    exit 4
 }
 
 # ---------- write markdown ----------
@@ -248,6 +284,10 @@ Set-Content -Path (Join-Path $libDir 'stats.md') -Value $st -Encoding utf8
 # raw json
 $rawJson = @{ syncedAt = $now.ToString('o'); books = $books; progress = $shelf.progress; marks = $allMarks } |
     ConvertTo-Json -Depth 8 -Compress
-[IO.File]::WriteAllText($rawFile, $rawJson, (New-Object Text.UTF8Encoding($false)))
+$tmpFile = "$rawFile.tmp"
+[IO.File]::WriteAllText($tmpFile, $rawJson, (New-Object Text.UTF8Encoding($false)))
+try { if (Test-Path $rawFile) { Copy-Item $rawFile "$rawFile.bak" -Force } } catch { }
+Move-Item -Path $tmpFile -Destination $rawFile -Force
 
 Write-Log "done: $($indexRows.Count) books with notes, $totalMarks marks -> $libDir"
+exit 0
